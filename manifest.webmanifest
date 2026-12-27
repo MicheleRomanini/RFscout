@@ -1,0 +1,14 @@
+{
+  "name": "RF Scout — ESP32-C3 Wi-Fi field instrument",
+  "short_name": "RF Scout",
+  "description": "Portable Wi-Fi coverage scanner with Bluetooth LE and USB serial telemetry.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#161818",
+  "theme_color": "#161818",
+  "icons": [
+    {"src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

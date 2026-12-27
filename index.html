@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161818">
+<meta name="description" content="Portable ESP32-C3 Wi-Fi coverage scanner with BLE and USB serial telemetry.">
+<title>RF Scout — ESP32-C3 Wi-Fi field instrument</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png">
+<style>
+:root{
+  --p-ink:oklch(0.19 0.008 170);--p-panel:oklch(0.225 0.009 170);--p-raised:oklch(0.26 0.01 170);
+  --p-paper:oklch(0.96 0.008 110);--p-muted:oklch(0.69 0.018 165);--p-dim:oklch(0.51 0.018 165);
+  --p-phosphor:oklch(0.88 0.235 151);--p-phosphor-dark:oklch(0.23 0.035 151);
+  --p-blue:oklch(0.58 0.27 274);--p-warn:oklch(0.79 0.16 72);--p-danger:oklch(0.65 0.21 25);
+  --bg:var(--p-ink);--surface:var(--p-panel);--surface-2:var(--p-raised);--text:var(--p-paper);
+  --muted:var(--p-muted);--dim:var(--p-dim);--accent:var(--p-phosphor);--accent-soft:var(--p-phosphor-dark);
+  --line:oklch(0.38 0.022 160 / .55);--focus:var(--p-phosphor);--danger:var(--p-danger);
+  --font-mono:"IBM Plex Mono","Space Mono","Cascadia Mono","Liberation Mono",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{color-scheme:dark;min-width:320px;background:var(--bg)}
+body{min-height:100dvh;background:var(--bg);color:var(--text);font:16px/1.55 var(--font-mono);font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::after{content:"";position:fixed;inset:0;z-index:20;pointer-events:none;background:repeating-linear-gradient(to bottom,transparent 0,transparent 3px,oklch(0.9 0.02 150 / .018) 4px)}
+button,input,select{font:inherit}button,select{cursor:pointer}button{touch-action:manipulation}
+button:disabled{cursor:not-allowed;opacity:.42}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+button{color:var(--text);background:transparent;border:1px solid var(--line);min-height:44px;padding:9px 14px;transition:background-color 160ms ease-out,color 160ms ease-out,transform 120ms ease-out,border-color 160ms ease-out}
+button:hover:not(:disabled){background:var(--surface-2);border-color:var(--muted)}button:active:not(:disabled){transform:scale(.97)}
+button.primary{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:700}button.primary:hover:not(:disabled){background:oklch(0.93 0.20 151);color:var(--bg)}
+button.quiet{border-color:transparent;color:var(--muted)}button.danger{color:oklch(0.8 0.14 25)}
+input,select{color:var(--text);background:var(--bg);border:1px solid var(--line);min-height:44px;padding:8px 11px;border-radius:0;max-width:100%}
+input::placeholder{color:var(--dim)}select{appearance:auto}
+a{color:var(--accent)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+.topbar{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:80px;padding:14px max(20px,calc((100vw - 1600px)/2));border-bottom:1px solid var(--line);background:oklch(0.19 0.008 170 / .96)}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}.brand-mark{width:37px;height:37px;flex:none;color:var(--accent)}
+.brand-name{font-size:18px;line-height:1.05;font-weight:700;letter-spacing:-.05em}.brand-sub{color:var(--muted);font-size:10px;letter-spacing:.16em;margin-top:5px;text-transform:uppercase}
+.transport{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.link-state{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin-right:6px;white-space:nowrap}
+.state-led{width:7px;height:7px;background:var(--dim);display:inline-block;box-shadow:0 0 9px currentColor}.state-led.online{color:var(--accent);background:currentColor}.state-led.demo{color:var(--p-warn);background:currentColor}
+main{width:100%;max-width:1600px;margin:auto;padding:18px 20px 40px}
+.notice{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 0 16px;color:var(--muted);font-size:12px}.notice p{max-width:75ch}.text-button{border:0;min-height:44px;padding:6px 0;color:var(--accent);text-decoration:underline;text-underline-offset:4px}
+.readout-bar{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:24px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;margin-bottom:16px;min-height:48px}
+.mode-readout{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}.sub-readout{font-size:11px;color:var(--muted)}.readout-item{text-align:right}.readout-label{display:block;color:var(--dim);font-size:9px;text-transform:uppercase;letter-spacing:.13em}.readout-value{font-size:12px}
+.workspace{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}.panel{position:relative;min-width:0;background:var(--surface);border:1px solid var(--line);clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px))}
+.panel::after{content:"";position:absolute;inset:4px;pointer-events:none;border:1px solid oklch(0.88 0.235 151 / .035);clip-path:inherit}
+.channel-panel{grid-column:span 8}.target-panel{grid-column:span 4;padding:20px}.time-panel{grid-column:span 8}.aps-panel{grid-column:span 8}.session-panel{grid-column:span 4;padding:20px}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);min-height:64px}.panel-title{font-size:12px;text-transform:uppercase;letter-spacing:.11em;font-weight:400}.panel-kicker{display:block;color:var(--dim);font-size:9px;letter-spacing:.14em;margin-bottom:3px}.panel-tools{display:flex;align-items:center;gap:8px}.panel-tools select{min-height:36px;font-size:11px;padding:5px 8px}
+.canvas-wrap{position:relative;width:100%;height:330px}.canvas-wrap.time{height:255px}canvas{display:block;width:100%;height:100%;touch-action:pan-y}.canvas-empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;color:var(--muted);font-size:12px;pointer-events:none}.canvas-empty strong{color:var(--text);font-size:14px;margin-bottom:8px}.canvas-empty[hidden]{display:none}
+.graph-foot{display:flex;justify-content:space-between;gap:12px;padding:9px 16px;border-top:1px solid var(--line);font-size:10px;color:var(--dim)}
+.target-panel{display:flex;flex-direction:column}.target-eyebrow{color:var(--accent);font-size:10px;text-transform:uppercase;letter-spacing:.13em}.target-name{font-size:22px;line-height:1.25;letter-spacing:-.04em;overflow-wrap:anywhere;margin-top:12px}.target-bssid{font-size:11px;color:var(--muted);overflow-wrap:anywhere;margin-top:5px}.big-rssi{display:flex;align-items:baseline;gap:8px;margin:28px 0 4px}.big-rssi strong{font-size:clamp(48px,5vw,74px);font-weight:400;line-height:1;letter-spacing:-.08em;color:var(--accent)}.big-rssi span{color:var(--muted);font-size:14px}.quality{color:var(--muted);font-size:12px;min-height:24px}.target-meta{display:flex;justify-content:space-between;gap:8px;margin:16px 0 20px;color:var(--muted);font-size:11px}.target-panel .primary{width:100%;margin-top:auto}
+.metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line);margin-bottom:18px}.metric{padding:10px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.metric-label{display:block;color:var(--dim);font-size:9px;letter-spacing:.08em;text-transform:uppercase}.metric-value{display:block;font-size:14px;margin-top:3px}
+.filter-row{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}.filter-row input{width:100%}.filter-count{font-size:11px;color:var(--muted);white-space:nowrap}.ap-list{list-style:none;max-height:340px;overflow:auto}.ap-item+li{border-top:1px solid var(--line)}
+.ap-button{display:grid;grid-template-columns:minmax(0,1fr) 70px 56px 72px;align-items:center;gap:12px;width:100%;min-height:58px;border:0;text-align:left;padding:9px 16px}.ap-button:hover,.ap-button.selected{background:oklch(0.88 0.235 151 / .07)}.ap-button.selected{box-shadow:inset 2px 0 var(--accent)}.ap-ssid{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.ap-bssid{display:block;color:var(--dim);font-size:9px;margin-top:2px}.ap-cell{font-size:12px;color:var(--muted);text-align:right}.ap-rssi{color:var(--text);font-size:15px}.ap-empty{padding:28px 16px;color:var(--muted);font-size:12px}
+.section-title{font-size:11px;text-transform:uppercase;letter-spacing:.11em;color:var(--muted);margin-bottom:12px}.session-section+.session-section{border-top:1px solid var(--line);margin-top:20px;padding-top:20px}.session-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.session-actions button{width:100%;padding-left:8px;padding-right:8px;font-size:11px}.record-button.recording{color:var(--p-danger);border-color:var(--p-danger)}.record-state{font-size:11px;color:var(--muted);margin-top:10px}.location-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:12px}.location-row input{min-width:0;width:100%}.location-row button{font-size:11px}
+.toast{position:fixed;z-index:30;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translate(-50%,12px);max-width:calc(100% - 32px);padding:11px 16px;background:var(--text);color:var(--bg);font-size:12px;opacity:0;pointer-events:none;transition:opacity 180ms ease-out,transform 180ms ease-out}.toast.show{opacity:1;transform:translate(-50%,0)}.toast.error{background:oklch(0.75 0.16 25)}
+dialog{color:var(--text);background:var(--surface);border:1px solid var(--accent);width:calc(100% - 32px);max-width:680px;padding:0;box-shadow:12px 12px 0 oklch(0.1 0.01 160 / .7)}dialog::backdrop{background:oklch(0.1 0.01 160 / .82)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}.dialog-head h2{font-size:14px;text-transform:uppercase;letter-spacing:.1em}.dialog-body{padding:18px;font-size:13px}.dialog-body h3{color:var(--accent);font-size:11px;text-transform:uppercase;letter-spacing:.09em;margin:18px 0 6px}.dialog-body h3:first-child{margin-top:0}.dialog-body p,.dialog-body li{color:var(--muted);margin-bottom:8px}.dialog-body ol,.dialog-body ul{padding-left:20px}.dialog-body code{color:var(--text);overflow-wrap:anywhere}.dialog-body pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);background:var(--bg);padding:10px;font-size:11px}
+.footer{display:flex;justify-content:space-between;gap:16px;padding:20px 2px 0;color:var(--dim);font-size:10px}.footer span:last-child{text-align:right}
+@media(max-width:1050px){.channel-panel,.target-panel,.time-panel,.aps-panel,.session-panel{grid-column:span 12}.target-panel{min-height:0}.big-rssi{margin-top:18px}.target-panel .primary{margin-top:0}.canvas-wrap{height:310px}}
+@media(max-width:680px){.topbar{align-items:flex-start;flex-direction:column;padding:14px 14px;gap:12px}.transport{width:100%;justify-content:flex-start}.transport button{flex:1;padding-left:8px;padding-right:8px;font-size:11px}.link-state{width:100%}main{padding:12px 12px 32px}.notice{align-items:flex-start}.notice p{font-size:11px}.readout-bar{grid-template-columns:1fr auto;gap:12px}.readout-item:last-child{display:none}.workspace{gap:12px}.panel-head{padding:11px 12px}.canvas-wrap{height:280px}.canvas-wrap.time{height:220px}.graph-foot{padding:8px 12px}.target-panel,.session-panel{padding:16px}.ap-button{grid-template-columns:minmax(0,1fr) 50px 64px;gap:8px;padding:9px 12px}.ap-button .channel-cell{display:none}.filter-row{padding:10px 12px}.footer{flex-direction:column}.footer span:last-child{text-align:left}.session-actions{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M3 23h6l4-13 7 23 6-19 4 9h7" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 3h34v34H3z" stroke="currentColor" stroke-opacity=".25"/></svg>
+    <div><div class="brand-name">RF SCOUT</div><div class="brand-sub">2.4 GHz field instrument</div></div>
+  </div>
+  <div class="transport">
+    <div class="link-state"><span id="stateLed" class="state-led"></span><span id="transportText">Not connected</span></div>
+    <button id="bleBtn" class="primary">Connect Bluetooth</button>
+    <button id="serialBtn">USB serial</button>
+    <button id="demoBtn" class="quiet">Demo</button>
+    <button id="disconnectBtn" hidden>Disconnect</button>
+  </div>
+</header>
+<main>
+  <div class="notice"><p id="connectionNote">Android: use Chrome with Bluetooth. Linux: use Chrome/Chromium with USB serial. Serve this page over HTTPS or localhost.</p><button id="helpBtn" class="text-button">Setup &amp; commands</button></div>
+  <section class="readout-bar" aria-label="Instrument status">
+    <div><div id="modeText" class="mode-readout">Standby</div><div id="sweepText" class="sub-readout">Waiting for a data source</div></div>
+    <div class="readout-item"><span class="readout-label">Access points</span><span id="headerApCount" class="readout-value">0</span></div>
+    <div class="readout-item"><span class="readout-label">Recording</span><span id="headerRecordCount" class="readout-value">0 records</span></div>
+  </section>
+  <div class="workspace">
+    <section class="panel channel-panel" aria-labelledby="channelTitle">
+      <div class="panel-head"><div><span class="panel-kicker">Panadapter-style overview</span><h1 id="channelTitle" class="panel-title">Wi-Fi channel graph</h1></div><div class="panel-tools"><label class="sr-only" for="scaleSelect">Signal scale</label><select id="scaleSelect"><option value="-30,-95">−30 … −95 dBm</option><option value="-40,-100">−40 … −100 dBm</option><option value="-50,-90">−50 … −90 dBm</option></select></div></div>
+      <div class="canvas-wrap"><canvas id="channelCanvas" aria-label="Wi-Fi access points by channel. Use the access point list below for keyboard selection."></canvas><div id="channelEmpty" class="canvas-empty"><strong>No spectrum data</strong><span>Connect the C3 or open the demo.</span></div></div>
+      <div class="graph-foot"><span>Channels 1–14 · 2402–2484 MHz</span><span>Tap a lobe to monitor its BSSID</span></div>
+    </section>
+    <aside class="panel target-panel" aria-labelledby="targetName">
+      <div class="target-eyebrow">Selected signal</div><h2 id="targetName" class="target-name">No access point selected</h2><div id="targetBssid" class="target-bssid">Select a lobe or a list entry</div>
+      <div class="big-rssi"><strong id="targetRssi">—</strong><span>dBm</span></div><div id="targetQuality" class="quality">Receiver idle</div>
+      <div class="target-meta"><span id="targetChannel">Channel —</span><span id="targetLast">Last seen —</span></div>
+      <div class="metric-grid">
+        <div class="metric"><span class="metric-label">Mean</span><span id="targetAvg" class="metric-value">—</span></div><div class="metric"><span class="metric-label">Min</span><span id="targetMin" class="metric-value">—</span></div><div class="metric"><span class="metric-label">Max</span><span id="targetMax" class="metric-value">—</span></div>
+        <div class="metric"><span class="metric-label">Frames</span><span id="targetFrames" class="metric-value">—</span></div><div class="metric"><span class="metric-label">Beacons</span><span id="targetBeacons" class="metric-value">—</span></div><div class="metric"><span class="metric-label">Retries</span><span id="targetRetries" class="metric-value">—</span></div>
+      </div>
+      <button id="surveyBtn" class="primary" disabled>Return to survey</button>
+    </aside>
+    <section class="panel time-panel" aria-labelledby="timeTitle">
+      <div class="panel-head"><div><span class="panel-kicker">Locked-channel measurement</span><h2 id="timeTitle" class="panel-title">Signal over time</h2></div><div class="panel-tools"><label class="sr-only" for="timeWindow">Time window</label><select id="timeWindow"><option value="30000">30 s</option><option value="60000" selected>60 s</option><option value="300000">5 min</option></select><button id="smoothToggle" aria-pressed="true" title="Toggle smoothed trace">Smooth on</button></div></div>
+      <div class="canvas-wrap time"><canvas id="timeCanvas" aria-label="Selected access point signal strength history"></canvas><div id="timeEmpty" class="canvas-empty"><strong>No signal history</strong><span>Select an access point to start its high-rate monitor.</span></div></div>
+      <div class="graph-foot"><span>Raw RSSI + exponential mean</span><span id="sampleRate">0 samples/s</span></div>
+    </section>
+    <section class="panel aps-panel" aria-labelledby="apsTitle">
+      <div class="panel-head"><div><span class="panel-kicker">Persistent BSSID identity</span><h2 id="apsTitle" class="panel-title">Access points</h2></div></div>
+      <div class="filter-row"><label class="sr-only" for="apSearch">Filter networks</label><input id="apSearch" type="search" placeholder="Filter SSID or BSSID" autocomplete="off"><span id="apCount" class="filter-count">0 visible</span></div>
+      <ul id="apList" class="ap-list"><li class="ap-empty">No networks received.</li></ul>
+    </section>
+    <aside class="panel session-panel" aria-labelledby="sessionTitle">
+      <h2 id="sessionTitle" class="section-title">Survey session</h2>
+      <div class="session-section"><div class="session-actions"><button id="recordBtn" class="record-button">Start recording</button><button id="clearBtn" class="quiet">Clear data</button><button id="exportJsonBtn" disabled>Export JSON</button><button id="exportCsvBtn" disabled>Export CSV</button><button id="importBtn">Import session</button><button id="helpSessionBtn">Session help</button></div><input id="importFile" type="file" accept="application/json,.json" hidden><p id="recordState" class="record-state">Recording off · measurements remain in memory</p><div class="location-row"><label class="sr-only" for="locationInput">Location label</label><input id="locationInput" placeholder="Location, e.g. study" maxlength="60"><button id="markBtn">Mark</button></div></div>
+    </aside>
+  </div>
+  <footer class="footer"><span>RF Scout 1.0 · local-only telemetry · no backend</span><span>ESP32-C3 · 2.4 GHz Wi-Fi · BLE GATT + USB serial</span></footer>
+</main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<dialog id="helpDialog" aria-labelledby="helpTitle"><div class="dialog-head"><h2 id="helpTitle">Setup &amp; field operation</h2><button id="closeHelpBtn" aria-label="Close help">Close</button></div><div class="dialog-body">
+  <h3>1. Firmware</h3><ol><li>Install Arduino-ESP32 core 3.3.0+ and EspBle 1.4.0.</li><li>Select <b>ESP32C3 Dev Module</b> and partition <b>Minimal SPIFFS (1.9 MB APP)</b>.</li><li>Upload RF_Scout_C3.ino. Serial telemetry runs at <b>115200 baud</b>.</li></ol>
+  <h3>2. Connect</h3><p>Host this folder on HTTPS, or serve it on localhost. On Android Chrome choose Bluetooth and select RF Scout. On Linux Chrome/Chromium choose USB serial. Browser data stays on this device.</p>
+  <h3>3. Measure</h3><p>The overview refreshes by active Wi-Fi scan. Select a network to stop scanning, lock its channel and monitor its BSSID. Return to survey to resume full-band discovery. RSSI is not a calibrated spectrum-power measurement.</p>
+  <h3>Serial / BLE commands</h3><pre>SURVEY
+PAUSE
+MONITOR AA:BB:CC:DD:EE:FF 6
+MOUSE ON
+MOUSE OFF
+MOUSE INTERVAL 30
+STATUS
+PING
+HELP</pre>
+  <h3>Keep-alive</h3><p>Keep-alive is on by default and configured only over USB serial with MOUSE ON, MOUSE OFF and MOUSE INTERVAL; the choice is stored on the C3. Pair RF Scout as a Bluetooth mouse on the computer. The C3 sends a two-pixel movement and its inverse 100 ms later. No buttons are pressed. Browser telemetry and a bonded PC mouse host can share the same BLE peripheral, subject to the controller’s connection limit.</p>
+  <h3>Session files</h3><p>Start recording before a walk. Mark named locations as you move. JSON preserves complete telemetry; CSV is suited to spreadsheets. Import restores a saved session for inspection without connecting hardware.</p>
+</div></dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const state = {
+  transport: null, aps: new Map(), selected: null, samples: [], latestSample: null,
+  records: [], recording: false,
+  mode: "standby", lastSweep: null, demoTimer: null, demoTick: 0, demoMonitor: false,
+  renderQueued: false, replayTime: 0, smoothed: true
+};
+let bleDevice = null, bleRx = null, bleTx = null;
+let serialPort = null, serialReader = null, serialWriter = null, serialClosing = false;
+let inputBuffer = "", toastTimer = 0;
+
+function toast(message, error = false) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+function nowMs() { return state.transport === "replay" ? state.replayTime : Date.now(); }
+function fmt(value, digits = 0) { return Number.isFinite(value) && value > -120 ? Number(value).toFixed(digits) : "—"; }
+function signalQuality(rssi) {
+  if (!Number.isFinite(rssi) || rssi <= -120) return "No frames in the current window";
+  if (rssi >= -55) return "Excellent signal";
+  if (rssi >= -67) return "Good signal";
+  if (rssi >= -75) return "Usable signal";
+  if (rssi >= -85) return "Weak signal";
+  return "Very weak signal";
+}
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], {type}));
+  const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function fileStamp() { return new Date().toISOString().replace(/[:.]/g, "-"); }
+function clearInputs() { inputBuffer = ""; }
+
+function updateTransportUi() {
+  const names = {ble: "Bluetooth connected", serial: "USB serial · 115200", demo: "Demonstration source", replay: "Session replay"};
+  $("transportText").textContent = state.transport ? names[state.transport] : "Not connected";
+  $("stateLed").className = "state-led" + (state.transport === "demo" || state.transport === "replay" ? " demo" : state.transport ? " online" : "");
+  for (const id of ["bleBtn", "serialBtn", "demoBtn"]) $(id).hidden = !!state.transport;
+  $("disconnectBtn").hidden = !state.transport;
+  $("disconnectBtn").textContent = state.transport === "replay" ? "Close replay" : "Disconnect";
+  if (!state.transport) { state.mode = "standby"; $("modeText").textContent = "Standby"; $("sweepText").textContent = "Waiting for a data source"; }
+}
+
+async function disconnect() {
+  if (state.demoTimer) { clearInterval(state.demoTimer); state.demoTimer = null; }
+  serialClosing = true;
+  try { if (serialReader) await serialReader.cancel(); } catch (_) {}
+  try { if (serialWriter) await serialWriter.close(); } catch (_) {}
+  try { if (serialPort) await serialPort.close(); } catch (_) {}
+  serialReader = serialWriter = serialPort = null;
+  if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+  bleDevice = bleRx = bleTx = null;
+  state.transport = null; state.demoMonitor = false; clearInputs(); updateTransportUi(); scheduleRender();
+}
+function onDisconnected(message) {
+  const previous = state.transport;
+  if (!previous || previous === "replay") return;
+  if (state.demoTimer) clearInterval(state.demoTimer);
+  state.demoTimer = null; state.transport = null; bleDevice = bleRx = bleTx = null;
+  clearInputs(); updateTransportUi(); scheduleRender();
+  toast(message || "Data source disconnected", true);
+}
+
+async function connectBle() {
+  if (!window.isSecureContext || !navigator.bluetooth) { toast("Web Bluetooth needs Chrome on Android and an HTTPS or localhost page.", true); return; }
+  try {
+    bleDevice = await navigator.bluetooth.requestDevice({filters: [{services: [NUS_SERVICE]}], optionalServices: [NUS_SERVICE]});
+    bleDevice.addEventListener("gattserverdisconnected", () => onDisconnected("Bluetooth link lost"));
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(NUS_SERVICE);
+    bleRx = await service.getCharacteristic(NUS_RX); bleTx = await service.getCharacteristic(NUS_TX);
+    bleTx.addEventListener("characteristicvaluechanged", event => { const value=event.target.value; acceptBytes(new Uint8Array(value.buffer,value.byteOffset,value.byteLength)); });
+    await bleTx.startNotifications();
+    state.transport = "ble"; clearInputs(); updateTransportUi();
+    toast("Connected to " + (bleDevice.name || "RF Scout"));
+    await sendCommand("STATUS");
+  } catch (error) {
+    if (error.name !== "NotFoundError") toast("Bluetooth: " + error.message, true);
+    if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+    bleDevice = bleRx = bleTx = null;
+  }
+}
+async function connectSerial() {
+  if (!window.isSecureContext || !navigator.serial) { toast("Web Serial needs a compatible Chromium browser on HTTPS or localhost.", true); return; }
+  try {
+    serialPort = await navigator.serial.requestPort();
+    await serialPort.open({baudRate: 115200});
+    serialClosing = false; state.transport = "serial"; clearInputs(); updateTransportUi();
+    readSerial(); await sendCommand("STATUS"); toast("USB serial connected at 115200 baud");
+  } catch (error) {
+    if (error.name !== "NotFoundError") toast("Serial: " + error.message, true);
+    try { if (serialPort) await serialPort.close(); } catch (_) {}
+    serialPort = null; if (state.transport === "serial") disconnect();
+  }
+}
+async function readSerial() {
+  while (serialPort && serialPort.readable && !serialClosing) {
+    try {
+      serialReader = serialPort.readable.getReader();
+      while (true) {
+        const {value, done} = await serialReader.read();
+        if (done) break;
+        if (value) acceptBytes(value);
+      }
+    } catch (error) {
+      if (!serialClosing) toast("Serial read: " + error.message, true);
+      break;
+    } finally {
+      try { serialReader && serialReader.releaseLock(); } catch (_) {}
+      serialReader = null;
+    }
+  }
+  if (!serialClosing && state.transport === "serial") onDisconnected("USB serial link closed");
+}
+async function sendCommand(command) {
+  if (!command.endsWith("\n")) command += "\n";
+  if (state.transport === "demo") { handleDemoCommand(command.trim()); return true; }
+  try {
+    if (state.transport === "ble" && bleRx) {
+      const bytes = encoder.encode(command);
+      for (let offset = 0; offset < bytes.length; offset += 20) {
+        const part = bytes.slice(offset, offset + 20);
+        if (bleRx.writeValueWithResponse) await bleRx.writeValueWithResponse(part);
+        else await bleRx.writeValue(part);
+      }
+      return true;
+    } else if (state.transport === "serial" && serialPort && serialPort.writable) {
+      if (!serialWriter) serialWriter = serialPort.writable.getWriter();
+      await serialWriter.write(encoder.encode(command));
+      return true;
+    } else if (state.transport !== "replay") toast("No active data source", true);
+  } catch (error) { toast("Command failed: " + error.message, true); }
+  return false;
+}
+function acceptBytes(bytes) {
+  inputBuffer += decoder.decode(bytes, {stream: true});
+  const lines = inputBuffer.split(/\r?\n/); inputBuffer = lines.pop() || "";
+  if (inputBuffer.length > 16384) { inputBuffer = ""; toast("Discarded an oversized incoming record", true); }
+  for (const line of lines) acceptLine(line);
+}
+function acceptLine(line) {
+  line = line.trim(); if (!line || !line.startsWith("{")) return;
+  try { handleMessage(JSON.parse(line), Date.now(), true); }
+  catch (_) { /* A lost BLE fragment can invalidate one line; retain the stream. */ }
+}
+function recordMessage(message, at) {
+  if (!state.recording) return;
+  state.records.push({receivedAt: new Date(at).toISOString(), message});
+  if (state.records.length > 100000) state.records.splice(0, 10000);
+}
+function handleMessage(message, at = Date.now(), record = false) {
+  if (!message || typeof message.t !== "string") return;
+  if (state.transport === "replay") state.replayTime = Math.max(state.replayTime, at);
+  if (record) recordMessage(message, at);
+  switch (message.t) {
+    case "hi":
+      $("connectionNote").textContent = `${message.device || "RF Scout"} firmware ${message.fw || "?"} · protocol ${message.proto || "?"}`;
+      break;
+    case "st":
+      state.mode = message.m || "survey";
+      $("modeText").textContent = state.mode === "monitor" ? "Monitor · locked channel" : state.mode === "paused" ? "Radio paused" : "Survey · active scan";
+      if (state.mode === "monitor" && message.b && !state.selected) {
+        state.selected = message.b; state.samples = [];
+      }
+      break;
+    case "ap": {
+      if (!message.b) break;
+      state.aps.set(message.b, {bssid: message.b, ssid: message.s || "Hidden network", channel: Number(message.c), rssi: Number(message.r), width: Number(message.w) || 20, sweep: Number(message.q), lastSeen: at});
+      break;
+    }
+    case "sw":
+      state.lastSweep = at;
+      $("sweepText").textContent = `Sweep ${message.q} · ${message.n} APs · ${message.ms} ms scan`;
+      break;
+    case "s": {
+      if (message.b && state.selected !== message.b) { state.selected = message.b; state.samples = []; state.latestSample = null; }
+      state.latestSample = message;
+      if (Number(message.n) > 0 && Number(message.r) > -120) {
+        state.samples.push({at, rssi: Number(message.r), average: Number(message.v), min: Number(message.l), max: Number(message.h), frames: Number(message.n), beacons: Number(message.bc), retries: Number(message.rt)});
+      }
+      const cutoff = at - 3600000;
+      while (state.samples.length && state.samples[0].at < cutoff) state.samples.shift();
+      break;
+    }
+    case "ev": toast(String(message.m || "Device event")); break;
+    case "err": toast(String(message.m || "Device error"), true); break;
+  }
+  scheduleRender();
+}
+
+function scheduleRender() {
+  if (state.renderQueued) return;
+  state.renderQueued = true;
+  requestAnimationFrame(() => { state.renderQueued = false; render(); });
+}
+function render() {
+  const now = nowMs();
+  // Monitor mode intentionally stops full scans. Keep its cached survey visible;
+  // stale expiry resumes when the radio returns to survey mode.
+  if (state.mode !== "monitor") for (const [bssid, ap] of state.aps) if (now - ap.lastSeen > 20000) state.aps.delete(bssid);
+  const aps = [...state.aps.values()];
+  $("headerApCount").textContent = String(aps.length);
+  $("headerRecordCount").textContent = `${state.records.length} records`;
+  $("apCount").textContent = `${aps.length} visible`;
+  $("recordBtn").textContent = state.recording ? "Stop recording" : "Start recording";
+  $("recordBtn").classList.toggle("recording", state.recording);
+  $("recordState").textContent = state.recording ? `Recording · ${state.records.length} records stored locally` : `Recording off · ${state.records.length} records available`;
+  $("exportJsonBtn").disabled = $("exportCsvBtn").disabled = state.records.length === 0;
+  renderTarget(); renderApList(); drawChannelGraph(); drawTimeGraph();
+}
+function renderTarget() {
+  const ap = state.aps.get(state.selected);
+  const sample = state.latestSample;
+  $("targetName").textContent = ap ? ap.ssid : (state.selected || "No access point selected");
+  $("targetBssid").textContent = state.selected || "Select a lobe or a list entry";
+  const rssi = sample && Number(sample.r) > -120 ? Number(sample.r) : ap ? ap.rssi : NaN;
+  $("targetRssi").textContent = fmt(rssi);
+  $("targetQuality").textContent = signalQuality(rssi);
+  const channel = sample ? Number(sample.c) : ap ? ap.channel : 0;
+  $("targetChannel").textContent = channel ? `Channel ${channel}` : "Channel —";
+  if (sample) {
+    const age = Number(sample.age) || 0;
+    $("targetLast").textContent = Number(sample.n) > 0 ? `Last frame ${age} ms ago` : "No frames in last 100 ms";
+    $("targetAvg").textContent = fmt(Number(sample.v), 1); $("targetMin").textContent = fmt(Number(sample.l)); $("targetMax").textContent = fmt(Number(sample.h));
+    $("targetFrames").textContent = Number(sample.n) || 0; $("targetBeacons").textContent = Number(sample.bc) || 0; $("targetRetries").textContent = Number(sample.rt) || 0;
+  } else {
+    $("targetLast").textContent = ap ? "Overview measurement" : "Last seen —";
+    for (const id of ["targetAvg", "targetMin", "targetMax", "targetFrames", "targetBeacons", "targetRetries"]) $(id).textContent = "—";
+  }
+  $("surveyBtn").disabled = !state.transport || state.transport === "replay" || state.mode !== "monitor";
+  const recent = state.samples.filter(s => s.at > nowMs() - 5000).length;
+  $("sampleRate").textContent = `${(recent / 5).toFixed(1)} samples/s`;
+}
+function renderApList() {
+  const filter = $("apSearch").value.trim().toLowerCase();
+  const aps = [...state.aps.values()].filter(ap => !filter || ap.ssid.toLowerCase().includes(filter) || ap.bssid.toLowerCase().includes(filter)).sort((a,b) => b.rssi - a.rssi);
+  const list = $("apList"); list.replaceChildren();
+  if (!aps.length) {
+    const li = document.createElement("li"); li.className = "ap-empty"; li.textContent = filter ? "No networks match the filter." : "No networks received."; list.append(li); return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const ap of aps) {
+    const li = document.createElement("li"); li.className = "ap-item";
+    const button = document.createElement("button"); button.className = "ap-button" + (ap.bssid === state.selected ? " selected" : "");
+    button.setAttribute("aria-label", `Monitor ${ap.ssid}, ${ap.rssi} dBm on channel ${ap.channel}`);
+    const name = document.createElement("span"); name.className = "ap-ssid"; name.textContent = ap.ssid;
+    const mac = document.createElement("span"); mac.className = "ap-bssid"; mac.textContent = ap.bssid; name.append(mac);
+    const channel = document.createElement("span"); channel.className = "ap-cell channel-cell"; channel.textContent = `CH ${ap.channel}`;
+    const width = document.createElement("span"); width.className = "ap-cell"; width.textContent = `${ap.width} MHz`;
+    const rssi = document.createElement("span"); rssi.className = "ap-cell ap-rssi"; rssi.textContent = `${ap.rssi}`;
+    button.append(name, channel, width, rssi); button.addEventListener("click", () => selectAp(ap.bssid)); li.append(button); fragment.append(li);
+  }
+  list.append(fragment);
+}
+function selectAp(bssid) {
+  const ap = state.aps.get(bssid); if (!ap) return;
+  state.selected = bssid; state.samples = []; state.latestSample = null;
+  if (state.transport !== "replay") sendCommand(`MONITOR ${bssid} ${ap.channel}`);
+  state.mode = "monitor"; $("modeText").textContent = "Monitor · locked channel";
+  scheduleRender();
+  if (matchMedia("(max-width: 1050px)").matches) $("targetName").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center"});
+}
+function prepareCanvas(id) {
+  const canvas = $(id), rect = canvas.getBoundingClientRect();
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(rect.width * ratio)), height = Math.max(1, Math.round(rect.height * ratio));
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const ctx = canvas.getContext("2d"); ctx.setTransform(ratio,0,0,ratio,0,0);
+  ctx.clearRect(0,0,rect.width,rect.height);
+  return {ctx, w: rect.width, h: rect.height};
+}
+function scaleLimits() { const parts = $("scaleSelect").value.split(",").map(Number); return {max: parts[0], min: parts[1]}; }
+function drawGraphGrid(ctx, left, top, right, bottom, min, max) {
+  ctx.font = "10px 'IBM Plex Mono', monospace"; ctx.textBaseline = "middle";
+  for (let value = max; value >= min; value -= 10) {
+    const y = top + (max - value) / (max - min) * (bottom - top);
+    ctx.strokeStyle = "rgba(130,160,145,.13)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+    ctx.fillStyle = "#8c9b94"; ctx.textAlign = "right"; ctx.fillText(String(value), left - 8, y);
+  }
+  ctx.strokeStyle = "rgba(0,244,142,.28)"; ctx.beginPath(); ctx.moveTo(left,bottom); ctx.lineTo(right,bottom); ctx.stroke();
+}
+function drawChannelGraph() {
+  const {ctx,w,h} = prepareCanvas("channelCanvas");
+  const left = Math.min(52,w*.16), right = w-14, top = 24, bottom = h-38;
+  const {min,max} = scaleLimits(); drawGraphGrid(ctx,left,top,right,bottom,min,max);
+  const minFreq = 2402, maxFreq = 2484;
+  const xFreq = f => left + (f-minFreq)/(maxFreq-minFreq)*(right-left);
+  const yRssi = r => top + (max-Math.max(min,Math.min(max,r)))/(max-min)*(bottom-top);
+  ctx.font = "10px 'IBM Plex Mono', monospace"; ctx.textAlign = "center"; ctx.fillStyle = "#8c9b94";
+  for (let ch=1;ch<=14;ch++) {
+    const freq = ch===14?2484:2412+(ch-1)*5, x=xFreq(freq);
+    ctx.strokeStyle = ch===1||ch===6||ch===11?"rgba(0,244,142,.15)":"rgba(130,160,145,.08)";
+    ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+    if (w>500 || ch%2===1) ctx.fillText(String(ch),x,bottom+18);
+  }
+  const aps = [...state.aps.values()].sort((a,b) => a.rssi-b.rssi);
+  $("channelEmpty").hidden = aps.length>0;
+  for (const ap of aps) {
+    const center = ap.channel===14?2484:2412+(ap.channel-1)*5;
+    const x0=xFreq(center-ap.width/2), x1=xFreq(center+ap.width/2), xc=xFreq(center), base=yRssi(min), peak=yRssi(ap.rssi);
+    const selected=ap.bssid===state.selected, age=Math.max(0,nowMs()-ap.lastSeen), alpha=Math.max(.18,1-age/20000);
+    ctx.globalAlpha=alpha;ctx.beginPath();ctx.moveTo(x0,base);
+    ctx.bezierCurveTo(x0+(xc-x0)*.25,base,x0+(xc-x0)*.24,peak,xc,peak);
+    ctx.bezierCurveTo(x1-(x1-xc)*.24,peak,x1-(x1-xc)*.25,base,x1,base);ctx.closePath();
+    ctx.fillStyle=selected?"rgba(0,244,142,.18)":"rgba(0,244,142,.045)";ctx.fill();
+    ctx.strokeStyle=selected?"#00f48e":"rgba(0,244,142,.56)";ctx.lineWidth=selected?2:1;ctx.stroke();
+    const label=ap.ssid.length>20?ap.ssid.slice(0,19)+"…":ap.ssid;
+    ctx.fillStyle=selected?"#00f48e":"#d5ddd8";ctx.textAlign="center";ctx.font=selected?"bold 11px 'IBM Plex Mono', monospace":"10px 'IBM Plex Mono', monospace";
+    if (w>480 || selected || ap.rssi>-65) ctx.fillText(`${label} ${ap.rssi}`,Math.max(left+45,Math.min(right-45,xc)),Math.max(12,peak-8));
+  }
+  ctx.globalAlpha=1;
+}
+function drawTimeGraph() {
+  const {ctx,w,h}=prepareCanvas("timeCanvas"),left=Math.min(52,w*.16),right=w-14,top=20,bottom=h-30;
+  const {min,max}=scaleLimits();drawGraphGrid(ctx,left,top,right,bottom,min,max);
+  const samples=state.samples, has=samples.length>0;$("timeEmpty").hidden=has;
+  if(!has)return;
+  const windowMs=Number($("timeWindow").value),end=samples[samples.length-1].at,start=end-windowMs;
+  const visible=samples.filter(s=>s.at>=start),x=t=>left+(t-start)/windowMs*(right-left),y=r=>top+(max-Math.max(min,Math.min(max,r)))/(max-min)*(bottom-top);
+  let ema=visible[0].rssi;
+  function trace(smoothed){ctx.beginPath();let drawing=false;ema=visible[0].rssi;for(let i=0;i<visible.length;i++){const s=visible[i];ema=i?ema+.25*(s.rssi-ema):s.rssi;if(i&&s.at-visible[i-1].at>700)drawing=false;const px=x(s.at),py=y(smoothed?ema:s.rssi);if(!drawing){ctx.moveTo(px,py);drawing=true}else ctx.lineTo(px,py);}ctx.stroke();}
+  ctx.lineWidth=1;ctx.strokeStyle="rgba(0,244,142,.38)";trace(false);
+  if(state.smoothed){ctx.lineWidth=2;ctx.strokeStyle="#00f48e";ctx.shadowColor="rgba(0,244,142,.35)";ctx.shadowBlur=5;trace(true);ctx.shadowBlur=0;}
+  const last=visible[visible.length-1];ctx.fillStyle="#00f48e";ctx.beginPath();ctx.arc(x(last.at),y(last.rssi),3,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#8c9b94";ctx.font="10px 'IBM Plex Mono', monospace";ctx.textAlign="center";ctx.fillText(`−${windowMs/1000} s`,left+30,bottom+17);ctx.textAlign="right";ctx.fillText("now",right,bottom+17);
+}
+
+function handleDemoCommand(command) {
+  const upper=command.toUpperCase();
+  if(upper==="SURVEY"){state.demoMonitor=false;state.selected=null;state.latestSample=null;state.samples=[];state.mode="survey";toast("Demo survey mode");}
+  else if(upper==="PAUSE"){state.demoMonitor=false;state.mode="paused";}
+  else if(upper.startsWith("MONITOR ")){state.demoMonitor=true;state.mode="monitor";}
+  else if(upper==="PING")toast("PONG");
+  scheduleRender();
+}
+const demoNetworks=[
+  ["02:11:22:33:44:01","HomeMesh",1,20,-48],["02:11:22:33:44:02","HomeMesh",6,40,-57],
+  ["02:11:22:33:44:03","HomeMesh",11,20,-66],["64:70:02:11:20:01","Loft-Office",6,40,-71],
+  ["A0:34:21:09:18:77","Neighbor-7G",3,20,-79],["5C:49:79:10:08:21","Studio",11,40,-61],
+  ["8A:52:10:44:19:03","Printer-Setup",6,20,-86],["7C:10:C9:55:22:90","Hidden network",13,20,-82]
+];
+function startDemo() {
+  state.transport="demo";state.mode="survey";state.demoTick=0;state.demoMonitor=false;state.selected=null;state.aps.clear();state.samples=[];state.latestSample=null;
+  updateTransportUi();handleMessage({t:"hi",device:"RF Scout demonstration",fw:"1.0.0",proto:1},Date.now(),false);toast("Demo source active; select any network");
+  state.demoTimer=setInterval(()=>{
+    const at=Date.now(),tick=++state.demoTick;
+    if(!state.demoMonitor&&state.mode!=="paused"&&tick%5===0){
+      demoNetworks.forEach((n,i)=>handleMessage({t:"ap",b:n[0],s:n[1],c:n[2],w:n[3],r:Math.round(n[4]+Math.sin(tick/12+i)*4+(Math.random()-.5)*3),q:Math.floor(tick/5)},at,true));
+      handleMessage({t:"sw",q:Math.floor(tick/5),n:demoNetworks.length,ms:1680+Math.round(Math.random()*180)},at,true);
+    }
+    if(state.demoMonitor&&state.selected){
+      const ap=state.aps.get(state.selected),base=ap?ap.rssi:-62,wave=Math.sin(tick/9)*5+Math.sin(tick/31)*3,r=Math.round(base+wave+(Math.random()-.5)*5),beacon=tick%1===0?1:0;
+      handleMessage({t:"s",b:state.selected,c:ap?ap.channel:6,r,v:r-.4,l:r-2,h:r+1,n:1+Math.floor(Math.random()*4),bc:beacon,dt:Math.floor(Math.random()*3),rt:Math.random()>.85?1:0,ms:0,q:tick,age:0},at,true);
+    }
+    if(tick%10===0)handleMessage({t:"st",m:state.mode,c:apChannel(),b:state.selected||"",aps:state.aps.size,sw:1740,up:tick/10,heap:250000},at,true);
+  },100);scheduleRender();
+}
+function apChannel(){return state.selected&&state.aps.get(state.selected)?state.aps.get(state.selected).channel:0;}
+function toggleRecording(){if(!state.transport){toast("Connect a source or start the demo first",true);return;}state.recording=!state.recording;toast(state.recording?"Recording started":"Recording stopped");scheduleRender();}
+function markLocation(){
+  const location=$("locationInput").value.trim();if(!location){toast("Enter a location label first",true);$("locationInput").focus();return;}
+  if(!state.transport){toast("Connect a source or start the demo first",true);return;}if(!state.recording)state.recording=true;
+  const r=state.latestSample?Number(state.latestSample.r):state.aps.get(state.selected)?.rssi;
+  handleMessage({t:"mark",location,bssid:state.selected||"",rssi:Number.isFinite(r)?r:null},Date.now(),true);$("locationInput").value="";toast(`Marked “${location}”`);
+}
+function exportJson(){if(!state.records.length)return;download(`rf-scout-${fileStamp()}.json`,JSON.stringify({app:"RF Scout",format:1,exportedAt:new Date().toISOString(),records:state.records},null,2),"application/json");}
+function csvCell(value){const text=value===null||value===undefined?"":typeof value==="object"?JSON.stringify(value):String(value);return `"${text.replace(/"/g,'""')}"`;}
+function exportCsv(){
+  if(!state.records.length)return;const header=["receivedAt","type","bssid","ssid","channel","rssi","average","min","max","frames","beacons","data","retries","location","raw"];
+  const rows=state.records.map(r=>{const m=r.message;return [r.receivedAt,m.t,m.b||m.bssid||"",m.s||"",m.c||"",m.r??m.rssi??"",m.v??"",m.l??"",m.h??"",m.n??"",m.bc??"",m.dt??"",m.rt??"",m.location||"",m];});
+  download(`rf-scout-${fileStamp()}.csv`,"\ufeff"+[header,...rows].map(row=>row.map(csvCell).join(",")).join("\r\n"),"text/csv;charset=utf-8");
+}
+async function importSession(file){
+  if(!file)return;if(file.size>25*1024*1024){toast("Session file is larger than 25 MB",true);return;}
+  try{
+    const data=JSON.parse(await file.text());if(data.app!=="RF Scout"||!Array.isArray(data.records))throw new Error("Not an RF Scout session");
+    await disconnect();state.transport="replay";state.replayTime=0;state.aps.clear();state.samples=[];state.selected=null;state.latestSample=null;state.recording=false;
+    state.records=data.records.filter(r=>r&&r.message&&r.receivedAt).slice(0,100000);updateTransportUi();
+    for(const record of state.records){const at=Date.parse(record.receivedAt);handleMessage(record.message,Number.isFinite(at)?at:Date.now(),false);}
+    if(!state.replayTime)state.replayTime=Date.now();toast(`Loaded ${state.records.length} records`);scheduleRender();
+  }catch(error){toast("Import: "+error.message,true);}finally{$("importFile").value="";}
+}
+function clearData(){
+  if(!confirm("Clear the current networks, signal history and recorded session?"))return;
+  state.aps.clear();state.samples=[];state.selected=null;state.latestSample=null;state.records=[];state.recording=false;state.lastSweep=null;
+  if(state.demoMonitor)state.demoMonitor=false;$("sweepText").textContent=state.transport?"Waiting for new measurements":"Waiting for a data source";scheduleRender();
+}
+function channelPointer(event,select=false){
+  const rect=$("channelCanvas").getBoundingClientRect(),px=event.clientX-rect.left,py=event.clientY-rect.top,w=rect.width,h=rect.height,left=Math.min(52,w*.16),right=w-14,top=24,bottom=h-38;
+  const {min,max}=scaleLimits(),base=bottom;let best=null,bestScore=Infinity;
+  for(const ap of state.aps.values()){
+    const center=ap.channel===14?2484:2412+(ap.channel-1)*5,xc=left+(center-2402)/(2484-2402)*(right-left),half=Math.max(8,ap.width/2/(2484-2402)*(right-left)),distance=Math.abs(px-xc);if(distance>half+8)continue;
+    const peak=top+(max-Math.max(min,Math.min(max,ap.rssi)))/(max-min)*(bottom-top),curve=base-(base-peak)*Math.pow(Math.cos(Math.min(1,distance/half)*Math.PI/2),2),score=Math.abs(py-curve);
+    if(score<bestScore){best=ap;bestScore=score;}
+  }
+  $("channelCanvas").style.cursor=best&&bestScore<70?"pointer":"default";$("channelCanvas").title=best?`${best.ssid} · ${best.bssid} · ${best.rssi} dBm`:"";
+  if(select&&best&&bestScore<70)selectAp(best.bssid);
+}
+function showHelp(){$("helpDialog").showModal();}
+
+$("bleBtn").addEventListener("click",connectBle);$("serialBtn").addEventListener("click",connectSerial);
+$("demoBtn").addEventListener("click",async()=>{await disconnect();startDemo();});$("disconnectBtn").addEventListener("click",disconnect);
+$("surveyBtn").addEventListener("click",async()=>{await sendCommand("SURVEY");state.selected=null;state.samples=[];state.latestSample=null;state.mode="survey";scheduleRender();});
+$("recordBtn").addEventListener("click",toggleRecording);$("markBtn").addEventListener("click",markLocation);
+$("locationInput").addEventListener("keydown",e=>{if(e.key==="Enter")markLocation();});
+$("exportJsonBtn").addEventListener("click",exportJson);$("exportCsvBtn").addEventListener("click",exportCsv);
+$("importBtn").addEventListener("click",()=>$("importFile").click());$("importFile").addEventListener("change",e=>importSession(e.target.files[0]));
+$("clearBtn").addEventListener("click",clearData);$("helpBtn").addEventListener("click",showHelp);$("helpSessionBtn").addEventListener("click",showHelp);$("closeHelpBtn").addEventListener("click",()=>$("helpDialog").close());
+$("helpDialog").addEventListener("click",e=>{if(e.target===$("helpDialog"))$("helpDialog").close();});
+$("scaleSelect").addEventListener("change",scheduleRender);$("timeWindow").addEventListener("change",scheduleRender);$("apSearch").addEventListener("input",scheduleRender);
+$("smoothToggle").addEventListener("click",()=>{state.smoothed=!state.smoothed;$("smoothToggle").textContent=state.smoothed?"Smooth on":"Smooth off";$("smoothToggle").setAttribute("aria-pressed",String(state.smoothed));scheduleRender();});
+$("channelCanvas").addEventListener("pointermove",e=>channelPointer(e,false));$("channelCanvas").addEventListener("click",e=>channelPointer(e,true));
+window.addEventListener("resize",scheduleRender);document.addEventListener("visibilitychange",()=>{if(!document.hidden)scheduleRender();});
+if("serviceWorker" in navigator&&window.isSecureContext){window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));}
+updateTransportUi();render();
+</script>
+</body>
+</html>
