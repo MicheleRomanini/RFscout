@@ -1,17 +1,15 @@
 /*
- * RF Scout 1.0.2 — ESP32-C3 Wi-Fi survey, selected-BSSID monitor and BLE mouse
+ * RF Scout 1.0.9 — ESP32-C3 Wi-Fi survey, selected-BSSID monitor and BLE mouse
  *
  * Requirements:
- *   - Arduino-ESP32 core 3.3.0 or newer (compiled here with 4.0.0)
- *   - EspBle 1.4.0 by TANAKA Masayuki (Arduino Library Manager)
+ *   - Arduino-ESP32 core 3.3.0 or newer
  *   - Board: ESP32C3 Dev Module, 115200 baud
  *   - Tools > Partition Scheme > Minimal SPIFFS (1.9 MB APP with OTA/190 KB SPIFFS)
- *     (EspBle + HID exceeds the small default application partition.)
  *
  * BLE: Nordic UART Service. RX accepts newline-terminated commands; TX carries
  * newline-delimited JSON in MTU-safe fragments. USB serial uses the same format.
  * Commands: SURVEY, PAUSE, MONITOR AA:BB:CC:DD:EE:FF 6, STATUS,
- *           MOUSE ON, MOUSE OFF, MOUSE INTERVAL 30, PING, HELP
+ *           MOUSE ON, MOUSE OFF, MOUSE INTERVAL 5, BONDS CLEAR, PING, HELP
  * Mouse movement is enabled by default and the setting is stored in NVS.
  */
 
@@ -19,10 +17,20 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <Preferences.h>
-#include <EspBle.h>
+#include <BLEDevice.h>
+#include <BLEDescriptor.h>
+#if defined(CONFIG_BLUEDROID_ENABLED)
+#include <BLE2902.h>
+#endif
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <host/ble_store.h>
+#endif
 
-static constexpr const char *FW_VERSION = "1.0.2";
-static constexpr const char *DEVICE_NAME = "RF Scout";
+static constexpr const char *FW_VERSION = "1.0.9";
+static constexpr const char *DEVICE_NAME = "RFscout";
+static constexpr uint32_t MOUSE_STEP_MS = 5000;
+static constexpr int8_t MOUSE_STEP_PIXELS = 5;
+static constexpr uint16_t HID_SERVICE_UUID = 0x1812;
 static constexpr const char *NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 static constexpr const char *NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
 static constexpr const char *NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
@@ -37,13 +45,22 @@ static constexpr uint32_t BLE_SCAN_PERIOD_MS = 4500;
 static constexpr uint32_t SCAN_DWELL_MS = 150;
 static constexpr uint32_t BLE_SCAN_DWELL_MS = 100;
 static constexpr uint32_t SAMPLE_MS = 100;
-static constexpr uint32_t BLE_TX_TIMEOUT_MS = 5000;
-static constexpr uint32_t BLE_TX_RETRY_MS = 100;
-
-EspBle ble;
+static constexpr size_t BLE_FRAGMENT_SIZE = 20;
+static constexpr uint32_t BLE_TX_RETRY_MS = 10;
 Preferences preferences;
-EspBleGattCharacteristic nusRxCharacteristic;
-EspBleGattCharacteristic nusTxCharacteristic;
+BLEServer *bleServer = nullptr;
+BLECharacteristic *nusRxCharacteristic = nullptr;
+BLECharacteristic *nusTxCharacteristic = nullptr;
+BLECharacteristic *mouseInputCharacteristic = nullptr;
+volatile bool nusSubscriberConnected = false;
+#if defined(CONFIG_NIMBLE_ENABLED)
+uint16_t scannerConnectionHandle = 0;
+bool scannerConnectionKnown = false;
+#endif
+bool mouseHostReady = false;
+bool bleNotifyAccepted = false;
+bool mouseNotifyAccepted = false;
+bool mouseNotifyHasSubscriber = false;
 
 enum RadioMode : uint8_t { RADIO_SURVEY, RADIO_MONITOR, RADIO_PAUSED };
 RadioMode radioMode = RADIO_SURVEY;
@@ -66,16 +83,6 @@ size_t storedApCount = 0;
 size_t emitApIndex = 0;
 bool emittingScan = false;
 
-struct Subscriber {
-  EspBleConnectionId id = 0;
-  uint16_t mtu = 23;
-};
-Subscriber subscribers[4];
-struct BlePeer {
-  EspBleConnectionId id = 0;
-  uint16_t mtu = 23;
-};
-BlePeer blePeers[4];
 uint8_t bleOut[BLE_RING_SIZE];
 size_t bleHead = 0;
 size_t bleTail = 0;
@@ -84,19 +91,31 @@ uint8_t serialOut[SERIAL_RING_SIZE];
 size_t serialHead = 0;
 size_t serialTail = 0;
 size_t serialCount = 0;
-bool bleTxBusy = false;
-uint32_t bleTxStartedAt = 0;
 uint32_t bleRetryAt = 0;
 uint32_t bleDroppedBytes = 0;
 String serialCommand;
 String bleCommand;
 
 bool mouseEnabled = true;
-uint16_t mouseIntervalSeconds = 30;
+uint16_t mouseIntervalSeconds = 5;
 uint32_t lastMousePulse = 0;
 uint32_t mouseReturnAt = 0;
 uint32_t mousePulseCount = 0;
 bool mouseReturnPending = false;
+uint8_t hidInformation[] = {0x11, 0x01, 0x00, 0x02};
+uint8_t hidProtocolMode[] = {0x01};
+uint8_t hidControlPoint[] = {0x00};
+uint8_t hidReportReference[] = {0x01, 0x01};
+uint8_t hidMouseReport[3] = {0, 0, 0};
+uint8_t hidMouseReportMap[] = {
+  0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01,
+  0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01,
+  0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03,
+  0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
+  0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31,
+  0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02,
+  0x81, 0x06, 0xC0, 0xC0
+};
 
 uint8_t targetMac[6] = {0};
 String targetBssid;
@@ -170,85 +189,22 @@ bool parseMac(const String &text, uint8_t *mac) {
   return true;
 }
 
-int findSubscriber(EspBleConnectionId id) {
-  for (uint8_t i = 0; i < 4; ++i) if (subscribers[i].id == id) return i;
-  return -1;
-}
-
-void removeSubscriber(EspBleConnectionId id) {
-  const int slot = findSubscriber(id);
-  if (slot < 0) return;
-  subscribers[slot].id = 0;
-  subscribers[slot].mtu = 23;
-  bool any = false;
-  for (const auto &subscriber : subscribers) if (subscriber.id != 0) any = true;
-  if (!any) {
-    bleHead = bleTail = bleCount = 0;
-    bleTxBusy = false;
-  }
-}
-
-void addSubscriber(EspBleConnectionId id) {
-  if (findSubscriber(id) >= 0) return;
-  for (auto &subscriber : subscribers) {
-    if (subscriber.id == 0) {
-      subscriber.id = id;
-      subscriber.mtu = 23;
-      EspBleConnection connection;
-      if (ble.connection(id, connection)) subscriber.mtu = connection.mtu;
-      return;
-    }
-  }
-}
-
-int findBlePeer(EspBleConnectionId id) {
-  for (uint8_t i = 0; i < 4; ++i) if (blePeers[i].id == id) return i;
-  return -1;
-}
-
-void trackBlePeer(EspBleConnectionId id, uint16_t mtu) {
-  int slot = findBlePeer(id);
-  if (slot < 0) {
-    for (uint8_t i = 0; i < 4; ++i) if (blePeers[i].id == 0) { slot = i; break; }
-  }
-  if (slot < 0) return;
-  blePeers[slot].id = id;
-  blePeers[slot].mtu = mtu;
-}
-
-void untrackBlePeer(EspBleConnectionId id) {
-  const int slot = findBlePeer(id);
-  if (slot < 0) return;
-  blePeers[slot].id = 0;
-  blePeers[slot].mtu = 23;
-}
-
 bool blePeerConnected() {
-  for (const auto &peer : blePeers) if (peer.id != 0) return true;
-  for (const auto &subscriber : subscribers) if (subscriber.id != 0) return true;
-  return false;
+  return bleServer != nullptr && bleServer->getConnectedCount() > 0;
 }
 
-// Broadcast notifications are bounded by the smallest payload of every
-// connected peripheral link, not only the NUS subscribers: a paired HID host
-// on the same device would otherwise make the library reject the fragment.
-size_t blePayloadLimit() {
-  size_t limit = 244;
-  bool any = false;
-  for (const auto &peer : blePeers) {
-    if (peer.id == 0) continue;
-    const size_t payload = peer.mtu > 3 ? peer.mtu - 3 : 20;
-    limit = any ? min(limit, payload) : payload;
-    any = true;
-  }
-  if (!any) return 20;
-  return constrain(limit, static_cast<size_t>(20), static_cast<size_t>(244));
+bool bleSubscriberConnected() {
+  return nusSubscriberConnected;
+}
+
+// The scanner's active NUS subscription takes priority over HID keep-alive.
+bool surveyScanAllowed() {
+  if (!blePeerConnected()) return true;
+  return bleSubscriberConnected();
 }
 
 void enqueueBle(const String &line) {
-  bool any = false;
-  for (const auto &subscriber : subscribers) if (subscriber.id != 0) any = true;
-  if (!any) return;
+  if (!bleSubscriberConnected()) return;
   const size_t needed = line.length() + 1;
   if (needed > BLE_RING_SIZE - bleCount) {
     bleDroppedBytes += needed;
@@ -312,9 +268,13 @@ void event(const String &message) {
   emitLine("{\"t\":\"ev\",\"m\":\"" + jsonEscape(message) + "\"}");
 }
 
+void errorEvent(const String &message) {
+  emitLine("{\"t\":\"err\",\"m\":\"" + jsonEscape(message) + "\"}");
+}
+
 String helloJson() {
   return String("{\"t\":\"hi\",\"fw\":\"") + FW_VERSION +
-         "\",\"proto\":1,\"device\":\"RF Scout\",\"serial\":115200,\"mouse\":true}";
+         "\",\"proto\":1,\"device\":\"" + DEVICE_NAME + "\",\"serial\":115200,\"mouse\":true}";
 }
 
 String statusJson() {
@@ -322,7 +282,7 @@ String statusJson() {
                      radioMode == RADIO_MONITOR ? "monitor" : "paused";
   String out = "{\"t\":\"st\",\"m\":\"" + String(mode) + "\",\"c\":" + String(monitorChannel) +
                ",\"b\":\"" + targetBssid + "\",\"mo\":" + String(mouseEnabled ? 1 : 0) +
-               ",\"mr\":" + String(ble.hidMouse().ready() ? 1 : 0) +
+               ",\"mr\":" + String(mouseHostReady ? 1 : 0) +
                ",\"mi\":" + String(mouseIntervalSeconds) +
                ",\"mp\":" + String(mousePulseCount) +
                ",\"aps\":" + String(lastApCount) +
@@ -335,36 +295,24 @@ String statusJson() {
 
 void pumpBle() {
   const uint32_t now = millis();
-  if (bleTxBusy) {
-    // The library normally clears the busy flag through onSent. If that event
-    // never arrives, stop waiting so the stream cannot stall permanently.
-    if (now - bleTxStartedAt < BLE_TX_TIMEOUT_MS) return;
-    bleTxBusy = false;
-    bleDroppedBytes += 1;
-  }
-  if (bleCount == 0) return;
+  if (bleCount == 0 || !bleSubscriberConnected() || nusTxCharacteristic == nullptr) return;
   if (static_cast<int32_t>(now - bleRetryAt) < 0) return;
-  bool any = false;
-  for (const auto &subscriber : subscribers) if (subscriber.id != 0) any = true;
-  if (!any) {
-    bleHead = bleTail = bleCount = 0;
-    bleTxBusy = false;
-    return;
-  }
-  uint8_t chunk[244];
-  const size_t amount = min(blePayloadLimit(), bleCount);
+  uint8_t chunk[BLE_FRAGMENT_SIZE];
+  const size_t amount = min(BLE_FRAGMENT_SIZE, bleCount);
   for (size_t i = 0; i < amount; ++i) {
     chunk[i] = bleOut[(bleTail + i) % BLE_RING_SIZE];
   }
-  if (ble.gattServer().notify(nusTxCharacteristic, chunk, amount)) {
+  bleNotifyAccepted = false;
+  nusTxCharacteristic->setValue(chunk, amount);
+  nusTxCharacteristic->notify();
+  if (bleNotifyAccepted) {
     bleTail = (bleTail + amount) % BLE_RING_SIZE;
     bleCount -= amount;
-    bleTxBusy = true;
-    bleTxStartedAt = now;
-    bleRetryAt = 0;
+    bleRetryAt = now + BLE_TX_RETRY_MS;
+  } else if (!bleSubscriberConnected()) {
+    bleDroppedBytes += bleCount;
+    bleHead = bleTail = bleCount = 0;
   } else {
-    // Keep the bytes where they are and retry: consuming them here would tear
-    // a JSON line and lose telemetry whenever a send is transiently refused.
     bleRetryAt = now + BLE_TX_RETRY_MS;
   }
 }
@@ -456,7 +404,7 @@ void stopScan() {
 }
 
 bool startScan() {
-  if (radioMode != RADIO_SURVEY || scanRunning || emittingScan) return false;
+  if (radioMode != RADIO_SURVEY || scanRunning || emittingScan || !surveyScanAllowed()) return false;
   esp_wifi_set_promiscuous(false);
   WiFi.scanDelete();
   const bool bleBusy = blePeerConnected();
@@ -560,33 +508,72 @@ void pauseRadio() {
 
 bool saveMouseSettings() {
   const bool saved = preferences.putBool("mouse", mouseEnabled) > 0 &&
-                     preferences.putUShort("mouseMs", mouseIntervalSeconds) > 0;
+                     preferences.putUShort("mouseGap", mouseIntervalSeconds) > 0;
   if (!saved) event("Could not save keep-alive setting to flash");
   return saved;
 }
 
+bool sendMouseMovement(int8_t x) {
+  if (mouseInputCharacteristic == nullptr || !blePeerConnected()) return false;
+  hidMouseReport[0] = 0;
+  hidMouseReport[1] = static_cast<uint8_t>(x);
+  hidMouseReport[2] = 0;
+  mouseNotifyAccepted = false;
+  mouseInputCharacteristic->setValue(hidMouseReport, sizeof(hidMouseReport));
+  mouseInputCharacteristic->notify();
+  return mouseNotifyAccepted;
+}
+
 void updateMouse() {
-  if (!mouseEnabled || !ble.hidMouse().ready()) {
+  const uint32_t now = millis();
+  if (bleSubscriberConnected()) {
+    if (mouseReturnPending && mouseInputCharacteristic != nullptr && blePeerConnected()) {
+      sendMouseMovement(-MOUSE_STEP_PIXELS);
+    }
+    mouseReturnPending = false;
+    lastMousePulse = now;
+    return;
+  }
+  if (!mouseEnabled || mouseInputCharacteristic == nullptr || !blePeerConnected()) {
     mouseReturnPending = false;
     return;
   }
-  const uint32_t now = millis();
   if (mouseReturnPending) {
     if (static_cast<int32_t>(now - mouseReturnAt) < 0) return;
     mouseReturnPending = false;
-    if (ble.hidMouse().move(-2, 0)) {
+    if (sendMouseMovement(-MOUSE_STEP_PIXELS)) {
       ++mousePulseCount;
+      lastMousePulse = now;
+    } else if (mouseNotifyHasSubscriber) {
+      errorEvent("HID mouse return movement failed");
+      lastMousePulse = now;
+    } else {
       lastMousePulse = now;
     }
     return;
   }
   if (now - lastMousePulse < static_cast<uint32_t>(mouseIntervalSeconds) * 1000UL) return;
-  if (ble.hidMouse().move(2, 0)) {
+  if (sendMouseMovement(MOUSE_STEP_PIXELS)) {
     mouseReturnPending = true;
-    mouseReturnAt = now + 100;
+    mouseReturnAt = now + MOUSE_STEP_MS;
   } else {
     lastMousePulse = now;
+    if (mouseNotifyHasSubscriber) errorEvent("HID mouse forward movement failed");
   }
+}
+
+bool clearBleBonds() {
+#if defined(CONFIG_NIMBLE_ENABLED)
+  const int result = ble_store_clear();
+  if (result != 0) {
+    errorEvent("Could not clear BLE bonds: " + String(result));
+    return false;
+  }
+  return true;
+#else
+  errorEvent("Bond clearing is unavailable with this BLE stack");
+  return false;
+#endif
 }
 
 void handleCommand(String line) {
@@ -599,6 +586,7 @@ void handleCommand(String line) {
   } else if (upper == "PAUSE") {
     pauseRadio();
   } else if (upper == "STATUS") {
+    emitLine(helloJson());
     emitLine(statusJson());
   } else if (upper == "PING") {
     event("PONG");
@@ -606,12 +594,16 @@ void handleCommand(String line) {
     mouseEnabled = true;
     lastMousePulse = millis();
     saveMouseSettings();
-    event("Keep-alive enabled; pair RF Scout as a Bluetooth mouse on the PC");
+    event("Keep-alive enabled; pair RFscout as a Bluetooth mouse on the PC");
   } else if (upper == "MOUSE OFF") {
     mouseEnabled = false;
     mouseReturnPending = false;
     saveMouseSettings();
     event("Keep-alive disabled");
+  } else if (upper == "BONDS CLEAR") {
+    if (clearBleBonds()) {
+      event("Cleared BLE bonds; remove RFscout from the PC and pair again");
+    }
   } else if (upper.startsWith("MOUSE INTERVAL ")) {
     const int seconds = line.substring(15).toInt();
     if (seconds < 5 || seconds > 300) {
@@ -619,7 +611,7 @@ void handleCommand(String line) {
     } else {
       mouseIntervalSeconds = seconds;
       saveMouseSettings();
-      event("Keep-alive interval set to " + String(seconds) + " s");
+      event("Delay after mouse return set to " + String(seconds) + " s");
     }
   } else if (upper.startsWith("MONITOR ")) {
     const int firstSpace = line.indexOf(' ');
@@ -637,7 +629,7 @@ void handleCommand(String line) {
     }
     enterMonitor(mac, static_cast<uint8_t>(channel));
   } else if (upper == "HELP") {
-    event("SURVEY | PAUSE | MONITOR bssid channel | MOUSE ON/OFF | MOUSE INTERVAL seconds | STATUS | PING");
+    event("SURVEY | PAUSE | MONITOR bssid channel | MOUSE ON/OFF | MOUSE INTERVAL seconds | BONDS CLEAR (disconnect first) | STATUS | PING");
   } else {
     event("Unknown command; send HELP");
   }
@@ -707,34 +699,20 @@ void updateTargetTelemetry() {
   enqueueBle(line);
 }
 
-void setupBle() {
-  EspBleHidMouseConfig mouseConfig;
-  mouseConfig.manufacturer = "RF Scout";
-  mouseConfig.vendorId = 0x1209;
-  mouseConfig.productId = 0x0001;
-  mouseConfig.productVersion = 0x0100;
-  if (!ble.hidMouse().configure(mouseConfig)) {
-    Serial.println("{\"t\":\"err\",\"m\":\"HID mouse registration failed\"}");
-  }
+BLECharacteristic *addBleCharacteristic(BLEService *service, BLEUUID uuid,
+                                        uint32_t properties, uint8_t *value,
+                                        size_t length) {
+  BLECharacteristic *characteristic = service->createCharacteristic(uuid, properties);
+  characteristic->setValue(value, length);
+  return characteristic;
+}
 
-  EspBleGattCharacteristicConfig rxConfig;
-  rxConfig.writable = true;
-  rxConfig.writableWithoutResponse = true;
-  EspBleGattCharacteristicConfig txConfig;
-  txConfig.notifiable = true;
-  auto &server = ble.gattServer();
-  const auto service = server.addService(NUS_SERVICE);
-  nusRxCharacteristic = server.addCharacteristic(service, NUS_RX, rxConfig);
-  nusTxCharacteristic = server.addCharacteristic(service, NUS_TX, txConfig);
-  if (!service.valid() || !nusRxCharacteristic.valid() || !nusTxCharacteristic.valid()) {
-    Serial.println("{\"t\":\"err\",\"m\":\"GATT registration failed\"}");
-    return;
-  }
-
-  server.onWritten([](const EspBleGattWrite &write) {
-    if (write.characteristic != nusRxCharacteristic) return;
-    for (size_t i = 0; i < write.value.length(); ++i) {
-      const char c = write.value[i];
+class NusReceiveCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *characteristic) override {
+    const String value = characteristic->getValue();
+    nusSubscriberConnected = true;
+    for (size_t i = 0; i < value.length(); ++i) {
+      const char c = value[i];
       if (c == '\r') continue;
       if (c == '\n') {
         handleCommand(bleCommand);
@@ -742,102 +720,179 @@ void setupBle() {
       } else if (bleCommand.length() >= MAX_COMMAND) {
         bleCommand = "";
         event("BLE command too long");
-      } else if (c >= 0x20) bleCommand += c;
+      } else if (c >= 0x20) {
+        bleCommand += c;
+      }
     }
-  });
-  server.onSubscriptionChanged([](const EspBleGattSubscription &subscription) {
-    if (subscription.characteristic != nusTxCharacteristic) return;
-    if (subscription.notifications) {
-      addSubscriber(subscription.connectionId);
-      enqueueBle(helloJson());
-      enqueueBle(statusJson());
-    } else removeSubscriber(subscription.connectionId);
-  });
-  server.onSent([](const EspBleGattSendResult &result) {
-    if (result.characteristic != nusTxCharacteristic) return;
-    bleTxBusy = false;
-    if (!result.success) ++bleDroppedBytes;
-  });
+  }
+};
 
-  ble.onConnected([](const EspBleConnection &connection) {
-    trackBlePeer(connection.id, connection.mtu);
-    // Let the fresh link pair and discover without sharing the radio with a
-    // scan that is already in progress; the loop restarts it shortly after.
+class BleNotificationCallbacks : public BLECharacteristicCallbacks {
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onSubscribe(BLECharacteristic *characteristic, ble_gap_conn_desc *desc,
+                   uint16_t subValue) override {
+    if (characteristic == nusTxCharacteristic) {
+      nusSubscriberConnected = (subValue & 0x0001) != 0;
+      if (nusSubscriberConnected) {
+        scannerConnectionHandle = desc->conn_handle;
+        scannerConnectionKnown = true;
+      } else if (scannerConnectionKnown &&
+                 scannerConnectionHandle == desc->conn_handle) {
+        scannerConnectionKnown = false;
+        bleHead = bleTail = bleCount = 0;
+      }
+    }
+  }
+#endif
+
+  void onStatus(BLECharacteristic *characteristic, Status status, uint32_t) override {
+    const bool success = status == SUCCESS_NOTIFY;
+    if (characteristic == nusTxCharacteristic) {
+      bleNotifyAccepted = success;
+      if (success) {
+        nusSubscriberConnected = true;
+      } else if (status == ERROR_NO_SUBSCRIBER ||
+                 status == ERROR_NOTIFY_DISABLED ||
+                 status == ERROR_NO_CLIENT) {
+        nusSubscriberConnected = false;
+      }
+    } else if (characteristic == mouseInputCharacteristic) {
+      mouseNotifyAccepted = success;
+      mouseHostReady = success;
+      mouseNotifyHasSubscriber = success;
+      if (status == ERROR_NO_SUBSCRIBER ||
+          status == ERROR_NOTIFY_DISABLED ||
+          status == ERROR_NO_CLIENT) {
+        mouseHostReady = false;
+        mouseNotifyHasSubscriber = false;
+      }
+    }
+  }
+};
+
+class RfScoutServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer *) override {
     if (scanRunning) {
+      esp_wifi_scan_stop();
       scanRunning = false;
       WiFi.scanDelete();
       lastScanFinished = millis();
     }
-    event("BLE peer connected: " + connection.peerAddress);
-    // A connection ends connectable advertising; restart it so a second host
-    // (for example the PC mouse) can connect while telemetry stays up.
-    ble.advertising().start();
-  });
-  ble.onDisconnected([](const EspBleConnection &connection) {
-    untrackBlePeer(connection.id);
-    removeSubscriber(connection.id);
-    ble.advertising().start();
-  });
-  ble.onMtuChanged([](const EspBleMtuChanged &change) {
-    const int peer = findBlePeer(change.connection.id);
-    if (peer >= 0) blePeers[peer].mtu = change.connection.mtu;
-    const int slot = findSubscriber(change.connection.id);
-    if (slot >= 0) subscribers[slot].mtu = change.connection.mtu;
-  });
+    event("BLE peer connected");
+    BLEDevice::startAdvertising();
+  }
 
-  EspBleConfig config;
-  config.deviceName = DEVICE_NAME;
-  config.preferredMtu = 247;
-  config.security.enabled = true;
-  config.security.bonding = true;
-  // Host-initiated pairing only: peripheral-initiated SMP Security Request
-  // (opcode 0x0b) makes Linux drop the Chrome NUS connection.
-  config.security.pairOnConnect = false;
-  if (!ble.begin(config)) {
-    Serial.println("{\"t\":\"err\",\"m\":\"BLE initialization failed\"}");
+  void onDisconnect(BLEServer *server) override {
+    event("BLE peer disconnected");
+    if (server->getConnectedCount() == 0) {
+      nusSubscriberConnected = false;
+      mouseHostReady = false;
+      mouseNotifyHasSubscriber = false;
+      bleHead = bleTail = bleCount = 0;
+    }
+    BLEDevice::startAdvertising();
+  }
+
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onDisconnect(BLEServer *, ble_gap_conn_desc *desc) override {
+    if (scannerConnectionKnown &&
+        scannerConnectionHandle == desc->conn_handle) {
+      scannerConnectionKnown = false;
+      nusSubscriberConnected = false;
+      bleHead = bleTail = bleCount = 0;
+    }
+  }
+#endif
+};
+
+void setupBle() {
+  BLEDevice::init(DEVICE_NAME);
+  BLESecurity::setAuthenticationMode(0x09);
+  BLESecurity::setCapability(3);
+  BLESecurity::setInitEncryptionKey(0x03);
+  BLESecurity::setRespEncryptionKey(0x03);
+
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new RfScoutServerCallbacks());
+
+  BLEUUID hidUuid(HID_SERVICE_UUID);
+  BLEService *hidService = bleServer->createService(hidUuid, 20);
+  addBleCharacteristic(hidService, BLEUUID(static_cast<uint16_t>(0x2A4A)),
+                       BLECharacteristic::PROPERTY_READ, hidInformation, sizeof(hidInformation));
+  addBleCharacteristic(hidService, BLEUUID(static_cast<uint16_t>(0x2A4B)),
+                       BLECharacteristic::PROPERTY_READ, hidMouseReportMap, sizeof(hidMouseReportMap));
+  addBleCharacteristic(hidService, BLEUUID(static_cast<uint16_t>(0x2A4E)),
+                       BLECharacteristic::PROPERTY_READ |
+                           BLECharacteristic::PROPERTY_WRITE |
+                           BLECharacteristic::PROPERTY_WRITE_NR,
+                       hidProtocolMode, sizeof(hidProtocolMode));
+  addBleCharacteristic(hidService, BLEUUID(static_cast<uint16_t>(0x2A4C)),
+                       BLECharacteristic::PROPERTY_WRITE |
+                           BLECharacteristic::PROPERTY_WRITE_NR,
+                       hidControlPoint, sizeof(hidControlPoint));
+  mouseInputCharacteristic = addBleCharacteristic(
+      hidService, BLEUUID(static_cast<uint16_t>(0x2A4D)),
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY,
+      hidMouseReport, sizeof(hidMouseReport));
+  BLEDescriptor *reportReference =
+      new BLEDescriptor(BLEUUID(static_cast<uint16_t>(0x2908)), sizeof(hidReportReference));
+  reportReference->setValue(hidReportReference, sizeof(hidReportReference));
+  mouseInputCharacteristic->addDescriptor(reportReference);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  mouseInputCharacteristic->addDescriptor(new BLE2902());
+#endif
+
+  BLEUUID nusUuid{String(NUS_SERVICE)};
+  BLEService *nusService = bleServer->createService(nusUuid, 8);
+  nusRxCharacteristic = nusService->createCharacteristic(
+      BLEUUID(String(NUS_RX)),
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  nusTxCharacteristic = nusService->createCharacteristic(
+      BLEUUID(String(NUS_TX)), BLECharacteristic::PROPERTY_NOTIFY);
+  nusRxCharacteristic->setCallbacks(new NusReceiveCallbacks());
+  BleNotificationCallbacks *notificationCallbacks = new BleNotificationCallbacks();
+  nusTxCharacteristic->setCallbacks(notificationCallbacks);
+  mouseInputCharacteristic->setCallbacks(notificationCallbacks);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  nusTxCharacteristic->addDescriptor(new BLE2902());
+#endif
+
+  if (!hidService->start() || !nusService->start()) {
+    errorEvent("BLE GATT service start failed");
     return;
   }
-  // HID configuration already placed 0x1812 in advertising. Put the 128-bit
-  // telemetry UUID there too; the name uses the scan response to save bytes.
-  ble.advertising().addServiceUuid(NUS_SERVICE);
-  ble.advertising().setAppearance(0x03C2);  // HID Mouse, for Linux/Windows hosts
-  ble.advertising().setName(DEVICE_NAME);
-  if (!ble.advertising().start()) {
-    Serial.println("{\"t\":\"err\",\"m\":\"BLE advertising failed: " + ble.lastErrorDetail() + "\"}");
+
+  BLEAdvertisementData advertisingData;
+  advertisingData.setFlags(0x06);
+  advertisingData.setName(DEVICE_NAME);
+  advertisingData.setCompleteServices(hidUuid);
+  advertisingData.setAppearance(0x03C2);
+  BLEAdvertisementData scanResponseData;
+  scanResponseData.setName(DEVICE_NAME);
+  scanResponseData.setCompleteServices(nusUuid);
+
+  BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  advertising->setScanResponse(true);
+  if (!advertising->setAdvertisementData(advertisingData) ||
+      !advertising->setScanResponseData(scanResponseData) ||
+      !advertising->start()) {
+    errorEvent("BLE advertising failed");
   }
 }
 
 void setup() {
-  // Courtesy phase: a terminal accidentally left at 9600 gets a readable hint.
-  // Press Enter or Y at 9600 to skip the wait and lock to the working rate.
-  Serial.begin(9600);
-  delay(80);
-  Serial.println();
-  Serial.println("SWITCH TO 115200");
-  Serial.flush();
-  const uint32_t hintStarted = millis();
-  while (millis() - hintStarted < 2500) {
-    if (Serial.available() > 0) {
-      const char c = static_cast<char>(Serial.read());
-      if (c == 'Y' || c == 'y' || c == '\n' || c == '\r') break;
-    }
-    delay(10);
-  }
-  Serial.end();
-  delay(50);
   Serial.begin(115200);
   delay(80);
-  Serial.println("SWITCH TO 115200 — RF Scout is online");
-  Serial.println(helloJson());
+  emitLine(helloJson(), true, false);
 
   if (preferences.begin("rfscout", false)) {
     mouseEnabled = preferences.getBool("mouse", true);
-    mouseIntervalSeconds = preferences.getUShort("mouseMs", 30);
-    if (mouseIntervalSeconds < 5 || mouseIntervalSeconds > 300) mouseIntervalSeconds = 30;
+    mouseIntervalSeconds = preferences.getUShort("mouseGap", 5);
+    if (mouseIntervalSeconds < 5 || mouseIntervalSeconds > 300) mouseIntervalSeconds = 5;
   } else {
     mouseEnabled = true;
-    mouseIntervalSeconds = 30;
-    Serial.println("{\"t\":\"err\",\"m\":\"Preferences unavailable; keep-alive changes will not persist\"}");
+    mouseIntervalSeconds = 5;
+    errorEvent("Preferences unavailable; keep-alive changes will not persist");
   }
 
   WiFi.persistent(false);
@@ -848,12 +903,11 @@ void setup() {
   WiFi.setSleep(true);
   esp_wifi_set_promiscuous(false);
   setupBle();
-  event("RF Scout ready; keep-alive " + String(mouseEnabled ? "on" : "off"));
+  event("RFscout ready; keep-alive " + String(mouseEnabled ? "on" : "off"));
   startScan();
 }
 
 void loop() {
-  ble.update();
   receiveCommands();
   updateMouse();
 
@@ -870,7 +924,7 @@ void loop() {
     } else {
       emitScanResults();
       const uint32_t scanGap = blePeerConnected() ? BLE_SCAN_PERIOD_MS : SCAN_PERIOD_MS;
-      if (!emittingScan && millis() - lastScanFinished >= scanGap) startScan();
+      if (surveyScanAllowed() && !emittingScan && millis() - lastScanFinished >= scanGap) startScan();
     }
   }
 

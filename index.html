@@ -116,19 +116,20 @@ dialog{color:var(--text);background:var(--surface);border:1px solid var(--accent
 </main>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <dialog id="helpDialog" aria-labelledby="helpTitle"><div class="dialog-head"><h2 id="helpTitle">Setup &amp; field operation</h2><button id="closeHelpBtn" aria-label="Close help">Close</button></div><div class="dialog-body">
-  <h3>1. Firmware</h3><ol><li>Install Arduino-ESP32 core 3.3.0+ and EspBle 1.4.0.</li><li>Select <b>ESP32C3 Dev Module</b> and partition <b>Minimal SPIFFS (1.9 MB APP)</b>.</li><li>Upload RF_Scout_C3.ino. Serial telemetry runs at <b>115200 baud</b>.</li></ol>
-  <h3>2. Connect</h3><p>Host this folder on HTTPS, or serve it on localhost. On Android Chrome choose Bluetooth and select RF Scout. On Linux Chrome/Chromium choose USB serial. Browser data stays on this device.</p>
+  <h3>1. Firmware</h3><ol><li>Install Arduino-ESP32 core 3.3.0+; its bundled BLE API is used directly.</li><li>Select <b>ESP32C3 Dev Module</b> and partition <b>Minimal SPIFFS (1.9 MB APP)</b>.</li><li>Upload RF_Scout_C3.ino. Serial telemetry runs at <b>115200 baud</b>.</li></ol>
+  <h3>2. Connect</h3><p>Host this folder on HTTPS, or serve it on localhost. On Android Chrome choose Bluetooth and select RFscout. On Linux Chrome/Chromium choose USB serial. Browser data stays on this device.</p>
   <h3>3. Measure</h3><p>The overview refreshes by active Wi-Fi scan. Select a network to stop scanning, lock its channel and monitor its BSSID. Return to survey to resume full-band discovery. RSSI is not a calibrated spectrum-power measurement.</p>
   <h3>Serial / BLE commands</h3><pre>SURVEY
 PAUSE
 MONITOR AA:BB:CC:DD:EE:FF 6
 MOUSE ON
 MOUSE OFF
-MOUSE INTERVAL 30
+MOUSE INTERVAL 5
+BONDS CLEAR
 STATUS
 PING
 HELP</pre>
-  <h3>Keep-alive</h3><p>Keep-alive is on by default and configured only over USB serial with MOUSE ON, MOUSE OFF and MOUSE INTERVAL; the choice is stored on the C3. Pair RF Scout as a Bluetooth mouse on the computer. The C3 sends a two-pixel movement and its inverse 100 ms later. No buttons are pressed. Browser telemetry and a bonded PC mouse host can share the same BLE peripheral, subject to the controller’s connection limit.</p>
+  <h3>Keep-alive</h3><p>Keep-alive is on by default and configured over USB serial with MOUSE ON and MOUSE OFF; the choice is stored on the C3. Pair <b>RFscout</b> as a Bluetooth mouse on the computer. It moves 5 pixels right, waits 5 seconds, moves 5 pixels left, then waits 5 seconds and repeats. MOUSE INTERVAL changes only the wait after the leftward move (default 5 seconds). No buttons are pressed. When the scanner connects, mouse jiggle pauses and resumes after the scanner disconnects. After updating the Bluetooth name, remove the old “RF Scout” pairing and pair with “RFscout”; if needed, send <b>BONDS CLEAR</b> over serial before pairing again.</p>
   <h3>Session files</h3><p>Start recording before a walk. Mark named locations as you move. JSON preserves complete telemetry; CSV is suited to spreadsheets. Import restores a saved session for inspection without connecting hardware.</p>
 </div></dialog>
 <script>
@@ -216,7 +217,7 @@ async function connectBle() {
     bleTx.addEventListener("characteristicvaluechanged", event => { const value=event.target.value; acceptBytes(new Uint8Array(value.buffer,value.byteOffset,value.byteLength)); });
     await bleTx.startNotifications();
     state.transport = "ble"; clearInputs(); updateTransportUi();
-    toast("Connected to " + (bleDevice.name || "RF Scout"));
+    toast("Connected to " + (bleDevice.name || "RFscout"));
     await sendCommand("STATUS");
   } catch (error) {
     if (error.name !== "NotFoundError") toast("Bluetooth: " + error.message, true);
@@ -298,7 +299,7 @@ function handleMessage(message, at = Date.now(), record = false) {
   if (record) recordMessage(message, at);
   switch (message.t) {
     case "hi":
-      $("connectionNote").textContent = `${message.device || "RF Scout"} firmware ${message.fw || "?"} · protocol ${message.proto || "?"}`;
+      $("connectionNote").textContent = `${message.device || "RFscout"} firmware ${message.fw || "?"} · protocol ${message.proto || "?"}`;
       break;
     case "st":
       state.mode = message.m || "survey";
